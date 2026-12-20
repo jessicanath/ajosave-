@@ -97,7 +97,9 @@ function transitionAllowed<T extends string>(
   to: T
 ): boolean {
   if (from === to) return false; // no-op transitions are not "transitions"
-  return transitions[from]?.includes(to) ?? false;
+  const allowed = transitions[from];
+  if (!allowed) return false;
+  return allowed.includes(to);
 }
 
 export function canTransitionContribution(from: ContributionState, to: ContributionState): boolean {

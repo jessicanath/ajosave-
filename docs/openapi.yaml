@@ -23,12 +23,16 @@ info:
     The cron endpoint uses a separate `Authorization: Bearer <CRON_SECRET>` header.
 
     ## Changelog
+    - **1.2.0** – Full route-surface coverage: added contributions, contribution
+      verification, payouts, disputes, admin, KYC webhook/status, referrals,
+      chat, waitlist, support, and webhook endpoints. Every `/api/v1/` route
+      handler now has a documented path entry with request/response schemas and
+      standard error responses (400, 401, 403, 429, 500). Spec is validated with
+      `swagger-cli validate` in CI.
     - **1.1.0** – Documented `/auth/verify-otp`, `/auth/refresh`, `/profile`,
       `/sessions`, `/fx/rate`, `/kyc/verify`, and `/circles/{id}/leave`.
-      This is not the full route surface (see `src/app/api/v1/` for every
-      handler); coverage will keep expanding incrementally per endpoint.
     - **1.0.0** – Initial versioned spec covering auth, circles, cron, health.
-  version: "1.1.0"
+  version: "1.2.0"
   contact:
     email: security@ajosave.app
   license:
@@ -54,6 +58,24 @@ tags:
     description: Fiat/USDC exchange rates
   - name: kyc
     description: Identity verification
+  - name: contributions
+    description: Contribution records and payment verification
+  - name: payouts
+    description: Cycle payout history and triggers
+  - name: disputes
+    description: Dispute filing and resolution
+  - name: admin
+    description: Platform administration (admin role only)
+  - name: referrals
+    description: Referral codes and rewards
+  - name: chat
+    description: Circle chat messaging
+  - name: waitlist
+    description: Early-access waitlist
+  - name: support
+    description: Support tickets
+  - name: webhooks
+    description: Third-party provider callbacks (server-to-server only)
   - name: cron
     description: Internal scheduler (server-to-server only)
   - name: health
@@ -270,7 +292,167 @@ components:
           type: integer
           description: Total count of contributions matching the filters
 
+    Dispute:
+      type: object
+      required: [id, circleId, raisedByUserId, reason, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        circleId:
+          type: string
+          format: uuid
+        raisedByUserId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          example: "Payout was not received"
+        description:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [open, under_review, resolved, rejected]
+        resolution:
+          type: string
+          nullable: true
+        resolvedByUserId:
+          type: string
+          format: uuid
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ChatMessage:
+      type: object
+      required: [id, circleId, userId, message, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        circleId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          nullable: true
+        message:
+          type: string
+          maxLength: 2000
+        createdAt:
+          type: string
+          format: date-time
+
+    Referral:
+      type: object
+      required: [id, code, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: "AJO-7F3K2Q"
+        status:
+          type: string
+          enum: [pending, completed, expired]
+        referredUserId:
+          type: string
+          format: uuid
+          nullable: true
+        rewardUsdc:
+          type: string
+          nullable: true
+          example: "1.0000000"
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    WaitlistEntry:
+      type: object
+      required: [id, email, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+          example: NGN
+        position:
+          type: integer
+          description: 1-indexed position in the waitlist
+          example: 42
+        createdAt:
+          type: string
+          format: date-time
+
+    SupportTicket:
+      type: object
+      required: [id, subject, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+          maxLength: 200
+        message:
+          type: string
+          maxLength: 5000
+        status:
+          type: string
+          enum: [open, in_progress, resolved, closed]
+        userId:
+          type: string
+          format: uuid
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
   responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            success: false
+            error: "Invalid request body"
+            code: "VALIDATION_ERROR"
+    Forbidden:
+      description: Authenticated but not permitted to perform this action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            success: false
+            error: "Forbidden"
+            code: "FORBIDDEN"
     Unauthorized:
       description: Missing or invalid session
       content:
@@ -1080,6 +1262,991 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /kyc/status:
+    get:
+      tags: [kyc]
+      summary: Get the authenticated user's KYC status
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Current KYC status
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum: [unverified, pending, verified, rejected]
+                          verifiedAt:
+                            type: string
+                            format: date-time
+                            nullable: true
+                          rejectionReason:
+                            type: string
+                            nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Contributions ───────────────────────────────────────────────────────────
+  /contributions:
+    get:
+      tags: [contributions]
+      summary: List the authenticated user's contributions
+      description: Returns a cursor-paginated list of contributions across all circles the user belongs to.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [paid, pending, failed, partial]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+          description: base64url-encoded cursor from a previous response
+      responses:
+        "200":
+          description: Paginated list of contributions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CursorPaginatedContributions"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /contributions/{id}/verify:
+    post:
+      tags: [contributions]
+      summary: Verify a pending contribution payment
+      description: |
+        Confirms a contribution with the payment provider and records the
+        on-chain transfer. Idempotent: re-verifying a confirmed contribution
+        returns the existing record.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Contribution verified
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Contribution"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Payouts ─────────────────────────────────────────────────────────────────
+  /payouts:
+    get:
+      tags: [payouts]
+      summary: List payouts
+      description: Returns payouts for the authenticated user's circles, newest first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: circleId
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of payouts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/Payout"
+                          nextCursor:
+                            type: string
+                            nullable: true
+                          hasMore:
+                            type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /payouts/{id}:
+    get:
+      tags: [payouts]
+      summary: Get a single payout
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Payout details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Payout"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Disputes ────────────────────────────────────────────────────────────────
+  /disputes:
+    get:
+      tags: [disputes]
+      summary: List disputes
+      description: Members see disputes they raised; admins see all disputes.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [open, under_review, resolved, rejected]
+        - in: query
+          name: circleId
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: List of disputes
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Dispute"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      tags: [disputes]
+      summary: File a dispute
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [circleId, reason]
+              properties:
+                circleId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Dispute filed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Dispute"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /disputes/{id}:
+    get:
+      tags: [disputes]
+      summary: Get a dispute
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Dispute details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Dispute"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    patch:
+      tags: [disputes]
+      summary: Update a dispute (admin only)
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [under_review, resolved, rejected]
+                resolution:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "200":
+          description: Dispute updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Dispute"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Admin ───────────────────────────────────────────────────────────────────
+  /admin/users:
+    get:
+      tags: [admin]
+      summary: List users (admin only)
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: search
+          schema:
+            type: string
+          description: Match against phone, email, or display name
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of users
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: string
+                                  format: uuid
+                                phone:
+                                  type: string
+                                displayName:
+                                  type: string
+                                role:
+                                  type: string
+                                  enum: [user, admin]
+                                kycStatus:
+                                  type: string
+                                  enum: [unverified, pending, verified, rejected]
+                                createdAt:
+                                  type: string
+                                  format: date-time
+                          nextCursor:
+                            type: string
+                            nullable: true
+                          hasMore:
+                            type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /admin/circles:
+    get:
+      tags: [admin]
+      summary: List all circles (admin only)
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [open, active, completed, cancelled]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of circles
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/Circle"
+                          nextCursor:
+                            type: string
+                            nullable: true
+                          hasMore:
+                            type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /admin/stats:
+    get:
+      tags: [admin]
+      summary: Platform statistics (admin only)
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Aggregate platform metrics
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          totalUsers:
+                            type: integer
+                          totalCircles:
+                            type: integer
+                          activeCircles:
+                            type: integer
+                          totalVolumeUsdc:
+                            type: string
+                            example: "12500.0000000"
+                          openDisputes:
+                            type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Referrals ───────────────────────────────────────────────────────────────
+  /referrals:
+    get:
+      tags: [referrals]
+      summary: List the authenticated user's referrals
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: List of referrals
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Referral"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      tags: [referrals]
+      summary: Create or fetch a referral code
+      security:
+        - sessionCookie: []
+      responses:
+        "201":
+          description: Referral code created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Referral"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /referrals/apply:
+    post:
+      tags: [referrals]
+      summary: Apply a referral code
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  minLength: 4
+                  maxLength: 32
+                  example: "AJO-7F3K2Q"
+      responses:
+        "200":
+          description: Referral applied
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Referral"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Chat ────────────────────────────────────────────────────────────────────
+  /circles/{id}/messages:
+    get:
+      tags: [chat]
+      summary: List circle chat messages
+      description: Members of the circle only. Returns the most recent messages, oldest first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - in: query
+          name: before
+          schema:
+            type: string
+            format: date-time
+          description: Return messages created before this timestamp
+      responses:
+        "200":
+          description: List of messages
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ChatMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      tags: [chat]
+      summary: Send a circle chat message
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Message sent
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ChatMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Waitlist ────────────────────────────────────────────────────────────────
+  /waitlist:
+    post:
+      tags: [waitlist]
+      summary: Join the waitlist
+      description: Public endpoint. Rate-limited per IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                phone:
+                  type: string
+                country:
+                  type: string
+                  enum: [NGN, GBP, USD, EUR]
+      responses:
+        "201":
+          description: Added to the waitlist
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WaitlistEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /waitlist/{id}:
+    get:
+      tags: [waitlist]
+      summary: Get a waitlist entry
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Waitlist entry
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WaitlistEntry"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Support ─────────────────────────────────────────────────────────────────
+  /support:
+    post:
+      tags: [support]
+      summary: Open a support ticket
+      security:
+        - {}
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, message]
+              properties:
+                subject:
+                  type: string
+                  minLength: 3
+                  maxLength: 200
+                message:
+                  type: string
+                  minLength: 10
+                  maxLength: 5000
+                email:
+                  type: string
+                  format: email
+                  description: Required for unauthenticated callers
+      responses:
+        "201":
+          description: Ticket created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SupportTicket"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /support/{id}:
+    get:
+      tags: [support]
+      summary: Get a support ticket
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Ticket details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiSuccess"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SupportTicket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Webhooks ────────────────────────────────────────────────────────────────
+  /webhooks/paystack:
+    post:
+      tags: [webhooks]
+      summary: Paystack payment callback
+      description: |
+        Server-to-server callback from Paystack. Requests are authenticated by
+        the `x-paystack-signature` HMAC header, not by a session cookie.
+      parameters:
+        - in: header
+          name: x-paystack-signature
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 of the raw request body using the Paystack secret key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event, data]
+              properties:
+                event:
+                  type: string
+                  example: "charge.success"
+                data:
+                  type: object
+                  properties:
+                    reference:
+                      type: string
+                    status:
+                      type: string
+                    amount:
+                      type: integer
+      responses:
+        "200":
+          description: Event acknowledged
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /webhooks/kyc:
+    post:
+      tags: [webhooks]
+      summary: Smile Identity KYC callback
+      description: |
+        Server-to-server callback from Smile Identity. Authenticated by the
+        provider signature header, not by a session cookie.
+      parameters:
+        - in: header
+          name: x-smile-signature
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, status]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                status:
+                  type: string
+                  enum: [verified, rejected]
+                reason:
+                  type: string
+      responses:
+        "200":
+          description: Event acknowledged
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   # ── Cron ────────────────────────────────────────────────────────────────────
   /cron/cycle:
     get:
@@ -1110,6 +2277,8 @@ paths:
                             example: "Cycle check complete"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   # ── Health ──────────────────────────────────────────────────────────────────
   /health:
